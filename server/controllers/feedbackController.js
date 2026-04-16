@@ -1,0 +1,497 @@
+import Feedback from '../models/Feedback.js';
+import FeedbackRule from '../models/FeedbackRule.js';
+import Zone from '../models/Zone.js';
+import Schedule from '../models/Schedule.js';
+import Anomaly from '../models/Anomaly.js';
+import AdaptationLog from '../models/AdaptationLog.js';
+import { postAI } from './aiClient.js';
+import { getDBStatus } from '../db.js';
+
+const thresholdEnv = Number(process.env.FEEDBACK_THRESHOLD);
+const FEEDBACK_THRESHOLD = Number.isFinite(thresholdEnv) ? Math.max(1, thresholdEnv) : 1;
+
+const cooldownEnv = Number(process.env.FEEDBACK_COOLDOWN_MS);
+const FEEDBACK_COOLDOWN_MS = Number.isFinite(cooldownEnv) ? Math.max(0, cooldownEnv) : 60 * 60 * 1000;
+
+const ONE_HOUR_MS = 60 * 60 * 1000;
+const recentAdjustments = new Map();
+
+const getDominant = (tooHot, justRight, tooCold) => {
+  const values = [
+    { key: 'too_hot', value: tooHot },
+    { key: 'just_right', value: justRight },
+    { key: 'too_cold', value: tooCold },
+  ];
+  values.sort((a, b) => b.value - a.value);
+  if (values[0].value === 0) return 'just_right';
+  return values[0].key;
+};
+
+const findLatestAdjustment = (zoneId) => {
+  const hit = recentAdjustments.get(zoneId);
+  if (!hit) return null;
+  const ageMs = Date.now() - hit.createdAt;
+  if (ageMs > ONE_HOUR_MS) {
+    recentAdjustments.delete(zoneId);
+    return null;
+  }
+  return hit.payload;
+};
+
+const buildFeedbackSummaryRows = async (windowStart = new Date(Date.now() - ONE_HOUR_MS)) => {
+  const zones = await Zone.find().sort({ zone_id: 1 }).lean();
+
+  const grouped = await Feedback.aggregate([
+    { $match: { timestamp: { $gte: windowStart } } },
+    {
+      $group: {
+        _id: { zoneId: '$zoneId', feedback: '$feedback' },
+        count: { $sum: 1 },
+      },
+    },
+  ]);
+
+  const countsByZone = new Map();
+  for (const row of grouped) {
+    const zoneId = String(row._id.zoneId);
+    const current = countsByZone.get(zoneId) || { too_hot: 0, just_right: 0, too_cold: 0 };
+    current[row._id.feedback] = row.count;
+    countsByZone.set(zoneId, current);
+  }
+
+  return zones.map((zone) => {
+    const zoneId = String(zone._id);
+    const counts = countsByZone.get(zoneId) || { too_hot: 0, just_right: 0, too_cold: 0 };
+    const totalVotes = counts.too_hot + counts.just_right + counts.too_cold;
+    const happiness = totalVotes > 0 ? Math.round((counts.just_right / totalVotes) * 100) : 0;
+
+    return {
+      zoneId,
+      zoneKey: zone.zone_id,
+      zoneName: zone.name,
+      too_hot: counts.too_hot,
+      just_right: counts.just_right,
+      too_cold: counts.too_cold,
+      dominant: getDominant(counts.too_hot, counts.just_right, counts.too_cold),
+      happiness,
+      totalVotes,
+      autoAdjustment: findLatestAdjustment(zoneId),
+    };
+  });
+};
+
+const patchLatestScheduleSetpoint = async (zoneKey, newSetpoint) => {
+  const latest = await Schedule.findOne({ building_id: 'HQ-TOWER-01' }).sort({ generated_at: -1 });
+  if (!latest || !Array.isArray(latest.schedule)) return false;
+
+  const nowHour = new Date().getHours();
+  const targetHours = new Set([nowHour, (nowHour + 1) % 24]);
+  let changed = false;
+
+  for (const hourRow of latest.schedule) {
+    if (!targetHours.has(hourRow.hour) || !Array.isArray(hourRow.zones)) continue;
+    const zone = hourRow.zones.find((z) => z.zone_id === zoneKey);
+    if (!zone) continue;
+
+    if (Number.isFinite(newSetpoint) && zone.hvac_setpoint_c !== newSetpoint) {
+      zone.hvac_setpoint_c = newSetpoint;
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    // Ensure nested array mutations are persisted.
+    latest.markModified('schedule');
+    await latest.save();
+  }
+  return changed;
+};
+
+export const submitFeedback = async (req, res) => {
+  if (!getDBStatus()) {
+    console.warn('[FEEDBACK] Submit rejected: DB offline');
+    return res.status(503).json({ error: 'DB offline' });
+  }
+
+  const { zoneId, feedback, timestamp } = req.body || {};
+  console.log('[FEEDBACK] Submit received', {
+    zoneId,
+    feedback,
+    timestamp: timestamp || null,
+    ip: req.ip,
+  });
+
+  try {
+    const zone = await Zone.findById(zoneId).lean();
+    if (!zone) {
+      console.warn('[FEEDBACK] Submit failed: Zone not found', { zoneId });
+      return res.status(404).json({ error: 'Zone not found' });
+    }
+
+    const ts = timestamp ? new Date(timestamp) : new Date();
+    const safeTimestamp = Number.isNaN(ts.getTime()) ? new Date() : ts;
+
+    const doc = await Feedback.create({
+      zoneId,
+      feedback,
+      timestamp: safeTimestamp,
+    });
+
+    console.log('[FEEDBACK] Vote stored', {
+      id: String(doc._id),
+      zoneId: String(zoneId),
+      zoneKey: zone.zone_id,
+      feedback,
+      storedAt: safeTimestamp.toISOString(),
+    });
+
+    return res.status(201).json({
+      message: 'Feedback received. Thank you.',
+      id: doc._id,
+    });
+  } catch (e) {
+    console.error('[FEEDBACK] Submit error', { error: e?.message || e });
+    return res.status(500).json({ error: e.message });
+  }
+};
+
+export const getFeedbackSummary = async (req, res) => {
+  if (!getDBStatus()) {
+    console.warn('[FEEDBACK] Summary rejected: DB offline');
+    return res.status(503).json({ error: 'DB offline' });
+  }
+
+  const t0 = Date.now();
+  console.log('[FEEDBACK] Summary requested', {
+    user: req.user?.username || req.user?.id || 'unknown',
+  });
+
+  try {
+    const rows = await buildFeedbackSummaryRows();
+    const withVotes = rows.filter((r) => (r.totalVotes || 0) > 0).length;
+
+    console.log('[FEEDBACK] Summary ready', {
+      zones: rows.length,
+      withVotes,
+      elapsed_ms: Date.now() - t0,
+    });
+
+    return res.json(rows.map((row) => ({
+      zoneId: row.zoneId,
+      zoneKey: row.zoneKey,
+      zoneName: row.zoneName,
+      too_hot: row.too_hot,
+      just_right: row.just_right,
+      too_cold: row.too_cold,
+      dominant: row.dominant,
+      happiness: row.happiness,
+      totalVotes: row.totalVotes,
+      autoAdjustment: row.autoAdjustment,
+    })));
+  } catch (e) {
+    console.error('[FEEDBACK] Summary error', { error: e?.message || e });
+    return res.status(500).json({ error: e.message });
+  }
+};
+
+export const overrideFeedbackRule = async (req, res) => {
+  if (!getDBStatus()) {
+    console.warn('[FEEDBACK] Override rejected: DB offline');
+    return res.status(503).json({ error: 'DB offline' });
+  }
+
+  const { zoneId, setpoint, reason } = req.body || {};
+  console.log('[FEEDBACK] Override requested', {
+    user: req.user?.username || req.user?.id || 'unknown',
+    zoneId,
+    setpoint,
+    reason,
+  });
+
+  try {
+    const zone = await Zone.findById(zoneId).lean();
+    if (!zone) {
+      console.warn('[FEEDBACK] Override failed: Zone not found', { zoneId });
+      return res.status(404).json({ error: 'Zone not found' });
+    }
+
+    const rounded = Math.round(Number(setpoint) * 10) / 10;
+    const rule = `Never cool below ${rounded}C - ${reason}`;
+
+    const doc = await FeedbackRule.create({
+      zoneId,
+      minSetpointC: rounded,
+      reason,
+      rule,
+    });
+
+    console.log('[FEEDBACK] Override saved', {
+      id: String(doc._id),
+      zoneKey: zone.zone_id,
+      minSetpointC: rounded,
+      reason,
+    });
+
+    return res.status(201).json({
+      message: 'Override saved',
+      id: doc._id,
+      rule: doc.rule,
+    });
+  } catch (e) {
+    console.error('[FEEDBACK] Override error', { error: e?.message || e });
+    return res.status(500).json({ error: e.message });
+  }
+};
+
+export const getFeedbackRules = async (req, res) => {
+  if (!getDBStatus()) {
+    console.warn('[FEEDBACK] Rules requested but DB offline; returning empty rules');
+    return res.json({ rules: [], generatedAt: new Date().toISOString() });
+  }
+
+  try {
+    const docs = await FeedbackRule.find()
+      .sort({ createdAt: -1 })
+      .populate('zoneId', '_id zone_id name')
+      .lean();
+
+    const latestByZone = new Map();
+    for (const doc of docs) {
+      const zone = doc.zoneId;
+      if (!zone) continue;
+      const key = String(zone._id);
+      if (latestByZone.has(key)) continue;
+      latestByZone.set(key, {
+        zoneId: key,
+        zoneKey: zone.zone_id,
+        zoneName: zone.name,
+        minSetpointC: doc.minSetpointC,
+        reason: doc.reason,
+        rule: doc.rule,
+        createdAt: doc.createdAt,
+      });
+    }
+
+    const rules = Array.from(latestByZone.values());
+    console.log('[FEEDBACK] Rules served', { count: rules.length });
+
+    return res.json({
+      rules,
+      generatedAt: new Date().toISOString(),
+    });
+  } catch (e) {
+    console.error('[FEEDBACK] Rules error', { error: e?.message || e });
+    return res.status(500).json({ error: e.message });
+  }
+};
+
+export const runComfortAdjustmentCycle = async (emitEvent) => {
+  if (!getDBStatus()) {
+    console.warn('[CRON-FEEDBACK] Skipped cycle: DB offline');
+    return;
+  }
+
+  const cycleStartedAt = Date.now();
+  console.log('[CRON-FEEDBACK] Cycle start', {
+    at: new Date().toISOString(),
+    threshold: FEEDBACK_THRESHOLD,
+    cooldown_ms: FEEDBACK_COOLDOWN_MS,
+  });
+
+  try {
+    const rows = await buildFeedbackSummaryRows();
+    const withVotes = rows.filter((r) => (r.totalVotes || 0) > 0).length;
+    console.log('[CRON-FEEDBACK] Loaded summary rows', { zones: rows.length, withVotes });
+
+    const latestSchedule = await Schedule.findOne({ building_id: 'HQ-TOWER-01' }).sort({ generated_at: -1 }).lean();
+    const nowHour = new Date().getHours();
+    const currentHourRow = latestSchedule?.schedule?.find((row) => row.hour === nowHour);
+
+    const currentSetpointByZone = new Map();
+    if (currentHourRow?.zones) {
+      currentHourRow.zones.forEach((zone) => {
+        currentSetpointByZone.set(zone.zone_id, zone.hvac_setpoint_c);
+      });
+    } else {
+      console.warn('[CRON-FEEDBACK] Missing current-hour schedule row', {
+        nowHour,
+        hasSchedule: Boolean(latestSchedule),
+      });
+    }
+
+    let triggered = 0;
+
+    for (const row of rows) {
+      const hotVotes = Number(row.too_hot || 0);
+      const coldVotes = Number(row.too_cold || 0);
+
+      if (hotVotes < FEEDBACK_THRESHOLD && coldVotes < FEEDBACK_THRESHOLD) {
+        continue;
+      }
+
+      const last = recentAdjustments.get(row.zoneId);
+      if (last && (Date.now() - last.createdAt) < FEEDBACK_COOLDOWN_MS) {
+        console.log('[CRON-FEEDBACK] Cooldown skip', {
+          zoneKey: row.zoneKey,
+          zoneName: row.zoneName,
+          hotVotes,
+          coldVotes,
+          since_ms: Date.now() - last.createdAt,
+        });
+        continue;
+      }
+
+      let adjustment = null;
+      let votes = 0;
+
+      if (hotVotes >= FEEDBACK_THRESHOLD && coldVotes >= FEEDBACK_THRESHOLD) {
+        if (hotVotes === coldVotes) {
+          console.log('[CRON-FEEDBACK] Tie skip', { zoneKey: row.zoneKey, hotVotes, coldVotes });
+          continue;
+        }
+        if (hotVotes > coldVotes) {
+          adjustment = 'decrease_temp';
+          votes = hotVotes;
+        } else {
+          adjustment = 'increase_temp';
+          votes = coldVotes;
+        }
+      } else if (hotVotes >= FEEDBACK_THRESHOLD) {
+        adjustment = 'decrease_temp';
+        votes = hotVotes;
+      } else {
+        adjustment = 'increase_temp';
+        votes = coldVotes;
+      }
+
+      const currentSetpoint = Number(currentSetpointByZone.get(row.zoneKey) ?? 24);
+
+      console.log('[CRON-FEEDBACK] Triggering adjustment', {
+        zoneKey: row.zoneKey,
+        zoneName: row.zoneName,
+        adjustment,
+        votes,
+        current_setpoint: currentSetpoint,
+      });
+
+      try {
+        const aiStartedAt = Date.now();
+        const aiResult = await postAI('/feedback-adjust', {
+          zoneId: row.zoneId,
+          adjustment,
+          votes,
+          current_setpoint: currentSetpoint,
+        });
+
+        console.log('[CRON-FEEDBACK] AI response', {
+          zoneKey: row.zoneKey,
+          elapsed_ms: Date.now() - aiStartedAt,
+          action: aiResult?.action,
+          new_setpoint: aiResult?.new_setpoint,
+        });
+
+        const newSetpoint = Number(aiResult?.new_setpoint);
+        let patched = false;
+        if (Number.isFinite(newSetpoint)) {
+          patched = await patchLatestScheduleSetpoint(row.zoneKey, newSetpoint);
+          console.log('[CRON-FEEDBACK] Schedule patch', {
+            zoneKey: row.zoneKey,
+            patched,
+            new_setpoint: newSetpoint,
+          });
+        } else {
+          console.warn('[CRON-FEEDBACK] Non-numeric new_setpoint from AI', {
+            zoneKey: row.zoneKey,
+            value: aiResult?.new_setpoint,
+          });
+        }
+
+        const complaintType = adjustment === 'increase_temp' ? 'too_cold' : 'too_hot';
+        const reason = `${votes} employees reported ${complaintType}`;
+
+        await Anomaly.create({
+          zone_id: row.zoneKey,
+          zone_name: row.zoneName,
+          timestamp: new Date(),
+          severity: 'warning',
+          detection_method: 'comfort_adjustment',
+          message: reason,
+          acknowledged: false,
+          resolved: false,
+        });
+
+        const payload = {
+          zoneId: row.zoneId,
+          zoneKey: row.zoneKey,
+          zoneName: row.zoneName,
+          action: aiResult?.action || adjustment,
+          new_setpoint: Number.isFinite(newSetpoint) ? newSetpoint : null,
+          votes,
+          reason,
+          adjustment,
+          triggeredAt: new Date().toISOString(),
+          schedulePatched: patched,
+        };
+
+        recentAdjustments.set(row.zoneId, { payload, createdAt: Date.now() });
+
+        let adaptationId = null;
+        try {
+          const doc = await AdaptationLog.create({
+            building_id: 'HQ-TOWER-01',
+            type: 'comfort_adjustment',
+            zone_id: row.zoneKey,
+            zone_name: row.zoneName,
+            message: reason,
+            payload,
+            timestamp: new Date(),
+          });
+          adaptationId = String(doc._id);
+        } catch (logErr) {
+          console.warn('[CRON-FEEDBACK] AdaptationLog save failed', {
+            zoneKey: row.zoneKey,
+            zoneName: row.zoneName,
+            error: logErr?.message || logErr,
+          });
+        }
+
+        const adaptationEvent = {
+          id: adaptationId,
+          type: 'comfort_adjustment',
+          zoneKey: row.zoneKey,
+          zoneName: row.zoneName,
+          message: reason,
+          timestamp: new Date().toISOString(),
+          payload,
+        };
+
+        if (typeof emitEvent === 'function') {
+          emitEvent('comfort_adjustment', payload);
+          emitEvent('adaptation_event', adaptationEvent);
+          console.log('[CRON-FEEDBACK] Emitted comfort_adjustment + adaptation_event', {
+            zoneKey: row.zoneKey,
+            zoneName: row.zoneName,
+            new_setpoint: payload.new_setpoint,
+          });
+        } else {
+          console.warn('[CRON-FEEDBACK] No emitEvent provided; socket event not sent', { zoneKey: row.zoneKey });
+        }
+
+        triggered += 1;
+      } catch (zoneErr) {
+        console.error('[CRON-FEEDBACK] Adjustment failed', {
+          zoneKey: row.zoneKey,
+          zoneName: row.zoneName,
+          error: zoneErr?.message || zoneErr,
+        });
+      }
+    }
+
+    console.log('[CRON-FEEDBACK] Cycle done', {
+      triggered,
+      elapsed_ms: Date.now() - cycleStartedAt,
+    });
+  } catch (e) {
+    console.error('[CRON-FEEDBACK] Cycle failed', { error: e?.message || e });
+  }
+};
