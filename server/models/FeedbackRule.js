@@ -1,27 +1,38 @@
 import mongoose from 'mongoose';
 
 const feedbackRuleSchema = new mongoose.Schema({
+  scope: {
+    type: String,
+    enum: ['zone', 'global'],
+    default: 'zone',
+    index: true,
+  },
   zoneId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Zone',
-    required: true,
     index: true,
   },
   rule: {
     type: String,
-    required: true,
+    default: '',
     trim: true,
   },
   minSetpointC: {
     type: Number,
-    required: true,
     min: 16,
     max: 32,
   },
   reason: {
     type: String,
-    required: true,
     enum: ['Too Cold for Tenants', 'Cost Too High', 'VIP Meeting', 'Other'],
+  },
+  voteThreshold: {
+    type: Number,
+    min: 1,
+  },
+  cooldownMinutes: {
+    type: Number,
+    min: 1,
   },
   createdAt: {
     type: Date,
@@ -33,6 +44,6 @@ const feedbackRuleSchema = new mongoose.Schema({
   collection: 'feedbackrules',
 });
 
-feedbackRuleSchema.index({ zoneId: 1, createdAt: -1 });
+feedbackRuleSchema.index({ scope: 1, zoneId: 1, createdAt: -1 });
 
 export default mongoose.model('FeedbackRule', feedbackRuleSchema);

@@ -2,19 +2,6 @@
 const BASE = import.meta.env.VITE_API_BASE || '/api';
 const DEFAULT_TIMEOUT_MS = Number(import.meta.env.VITE_API_TIMEOUT_MS || 12000);
 
-function getAuthToken() {
-  try {
-    return localStorage.getItem('auth_token') || '';
-  } catch {
-    return '';
-  }
-}
-
-function withAuthHeaders(headers = {}) {
-  const token = getAuthToken();
-  return token ? { ...headers, Authorization: `Bearer ${token}` } : headers;
-}
-
 async function fetchJson(path, { method = 'GET', headers, body, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
@@ -22,8 +9,9 @@ async function fetchJson(path, { method = 'GET', headers, body, timeoutMs = DEFA
   try {
     const r = await fetch(`${BASE}${path}`, {
       method,
-      headers: withAuthHeaders(headers),
+      headers,
       body,
+      credentials: 'include',
       signal: controller.signal,
     });
 
@@ -53,6 +41,9 @@ async function fetchJson(path, { method = 'GET', headers, body, timeoutMs = DEFA
 }
 
 export const api = {
+  getSession:         () => fetchJson('/auth/me', { timeoutMs: 8000 }),
+  logout:             () => fetchJson('/auth/logout', { method: 'POST', timeoutMs: 8000 }),
+
   // Health is public
   getHealth:          () => fetchJson('/health', { timeoutMs: 8000 }),
 
@@ -60,12 +51,14 @@ export const api = {
   getLive:            () => fetchJson('/live'),
   getHistory:         (zone = 'all', h = 168) => fetchJson(`/history?zone_id=${encodeURIComponent(zone)}&hours=${encodeURIComponent(h)}`),
   getDbHistory:       (hours = 168) => fetchJson(`/history/db?hours=${encodeURIComponent(hours)}`),
+  getEnergySeries:    (hours = 24, zone = 'all') => fetchJson(`/energy/history?hours=${encodeURIComponent(hours)}&zone=${encodeURIComponent(zone)}`),
+  exportEnergyReadings: () => fetch(`${BASE}/energy/export`, { credentials: 'include' }),
 
   // DB stats
   getDbStats:         () => fetchJson('/db/stats'),
 
   // Accuracy validator
-  validateAccuracy:   (body = {}) => fetchJson('/accuracy/validate', {
+  validateAccuracy:   (body = {}) => fetchJson('/utils/validate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -78,40 +71,71 @@ export const api = {
   getLatestSchedule:  () => fetchJson('/schedule/latest'),
   getLightingPlan:    () => fetchJson('/lighting/plan'),
   getScheduleHistory: (limit = 10) => fetchJson(`/schedules?limit=${encodeURIComponent(limit)}`),
+  applyLightingPlan:  (id, body = {}) => fetchJson(`/schedule/zones/${encodeURIComponent(id)}/lighting`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
 
   // Anomalies
   getAnomalies:       () => fetchJson('/anomalies'),
+  getAnomalyStats:    () => fetchJson('/anomalies/stats'),
   checkAnomalies:     () => fetchJson('/anomalies/check', { method: 'POST' }),
   getAnomalyHistory:  (days = 7) => fetchJson(`/anomalies/history?days=${encodeURIComponent(days)}`),
   acknowledgeAnomaly: (id) => fetchJson(`/anomalies/${encodeURIComponent(id)}/acknowledge`, { method: 'PATCH' }),
+  investigateAnomaly: (id, body = {}) => fetchJson(`/anomalies/${encodeURIComponent(id)}/investigate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  resolveAnomaly:     (id, body = {}) => fetchJson(`/anomalies/${encodeURIComponent(id)}/resolve`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  recheckAnomaly:     (id) => fetchJson(`/anomalies/${encodeURIComponent(id)}/recheck`, { method: 'POST' }),
+  getAnomalyDetail:   (id) => fetchJson(`/anomalies/${encodeURIComponent(id)}`),
+  getResolvedAnomalies:(page = 1, pageSize = 10) => fetchJson(`/anomalies/resolved?page=${encodeURIComponent(page)}&pageSize=${encodeURIComponent(pageSize)}`),
+  clearResolvedAnomalies: () => fetchJson('/anomalies/resolved', { method: 'DELETE' }),
 
   // KPIs & Zones
   getKPIs:            () => fetchJson('/kpis'),
   getKpiHistory:      (days = 7) => fetchJson(`/kpis/history?days=${encodeURIComponent(days)}`),
   getZones:           () => fetchJson('/zones'),
+  overrideZone:       (id, body = {}) => fetchJson(`/zones/${encodeURIComponent(id)}/override`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
 
   // Weather
   getWeather:         () => fetchJson('/weather'),
+  getWeatherToday:    () => fetchJson('/weather/today'),
 
   // Occupancy patterns
-  getOccupancyPattern:(hours = 168) => fetchJson(`/occupancy/pattern?hours=${encodeURIComponent(hours)}`),
+  getOccupancyPattern:(hours = 168) => fetchJson(`/live/occupancy-pattern?hours=${encodeURIComponent(hours)}`),
 
   // Real-time adaptation log
   getAdaptations:     (limit = 50) => fetchJson(`/adaptations?limit=${encodeURIComponent(limit)}`),
 
   // Occupant comfort feedback loop
-  submitFeedback:     (body = {}) => fetchJson('/feedback', { 
+  submitFeedback:     (body = {}) => fetchJson('/comfort/feedback', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   }),
-  getFeedbackSummary: () => fetchJson('/feedback/summary'),
+  getFeedbackSummary: () => fetchJson('/comfort/summary'),
+  getComfortTimeline: () => fetchJson('/comfort/timeline'),
+  getComfortAdjustments: (limit = 50) => fetchJson(`/comfort/adjustments?limit=${encodeURIComponent(limit)}`),
+  revertComfortAdjustment: (adjustmentId) => fetchJson(`/comfort/revert/${encodeURIComponent(adjustmentId)}`, { method: 'POST' }),
   overrideFeedback:   (body = {}) => fetchJson('/feedback/override', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   }),
-  getFeedbackRules:   () => fetchJson('/feedback/rules'),
+  getFeedbackRules:   () => fetchJson('/comfort/rules'),
+  saveComfortRules:   (body = {}) => fetchJson('/comfort/rules', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }),
+  resetComfortRules:  () => fetchJson('/comfort/rules', { method: 'DELETE' }),
+
+  // Simulation
+  runSimulation:      (body = {}) => fetchJson('/simulate/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), timeoutMs: 20000 }),
+  applySimulation:    (body = {}) => fetchJson('/simulate/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), timeoutMs: 20000 }),
+
+  // Admin
+  getUsers:           () => fetchJson('/users'),
+  updateUserRole:     (id, role) => fetchJson(`/users/${encodeURIComponent(id)}/role`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role }) }),
+  deactivateUser:     (id) => fetchJson(`/users/${encodeURIComponent(id)}/deactivate`, { method: 'PATCH' }),
+  getSystemConfig:    () => fetchJson('/admin/config'),
+  updateSystemConfig: (body = {}) => fetchJson('/admin/config', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  getAuditLog:        (page = 1, pageSize = 25) => fetchJson(`/admin/audit-log?page=${encodeURIComponent(page)}&pageSize=${encodeURIComponent(pageSize)}`),
 
   // Auth (no auth header needed)
   register:           (body = {}) => fetchJson('/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), timeoutMs: 15000 }),

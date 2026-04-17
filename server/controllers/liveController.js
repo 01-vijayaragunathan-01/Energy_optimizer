@@ -1,24 +1,22 @@
 import { getAI } from './aiClient.js';
+import cache from '../cache.js';
 import { getDBStatus } from '../db.js';
 import EnergyReading from '../models/EnergyReading.js';
 import AdaptationLog from '../models/AdaptationLog.js';
 
-// In-memory cache
-let cache = null;
-let cachedAt = null;
+const CACHE_KEY = 'live:current';
 const TTL = 15_000; // 15s
 let lastSavedAt = 0;
-
-const isFresh = () => cachedAt && (Date.now() - cachedAt) < TTL;
 
 export const getLive = async (req, res) => {
   const t0 = Date.now();
   try {
-    if (isFresh()) {
-      return res.json({ ...cache, cached: true, latency_ms: Date.now() - t0 });
+    const fresh = cache.get(CACHE_KEY, TTL);
+    if (fresh) {
+      return res.json({ ...fresh, cached: true, latency_ms: Date.now() - t0 });
     }
     const data = await getAI('/api/building/live');
-    cache = data; cachedAt = Date.now();
+    cache.set(CACHE_KEY, data);
 
     // Save to Atlas every 5 minutes
     if (getDBStatus() && (Date.now() - lastSavedAt) > 5 * 60_000) {
@@ -36,7 +34,38 @@ export const getLive = async (req, res) => {
 
     res.json({ ...data, cached: false, latency_ms: Date.now() - t0 });
   } catch (e) {
-    if (cache) return res.json({ ...cache, cached: true, stale: true, latency_ms: Date.now() - t0 });
+    const fallback = cache.peek(CACHE_KEY);
+    if (fallback) return res.json({ ...fallback, cached: true, stale: true, latency_ms: Date.now() - t0 });
+
+    if (getDBStatus()) {
+      try {
+        const latest = await EnergyReading
+          .findOne({ building_id: 'HQ-TOWER-01' })
+          .sort({ timestamp: -1 })
+          .lean();
+
+        if (latest) {
+          return res.json({
+            timestamp: new Date(latest.timestamp).toISOString(),
+            building_id: latest.building_id || 'HQ-TOWER-01',
+            outdoor_temp_c: latest.outdoor_temp_c,
+            total_kw: latest.total_kw,
+            zones: latest.zones || [],
+            zone_count: Array.isArray(latest.zones) ? latest.zones.length : 0,
+            grid_carbon_intensity: latest.grid_carbon_intensity,
+            weather_source: latest.weather_source || 'simulated',
+            data_source: latest.source || 'mongodb',
+            cached: true,
+            stale: true,
+            source: 'mongodb',
+            latency_ms: Date.now() - t0,
+          });
+        }
+      } catch (dbError) {
+        console.warn('[LIVE] Mongo fallback failed:', dbError?.message || dbError);
+      }
+    }
+
     res.status(502).json({ error: 'AI engine unavailable', detail: e.message });
   }
 };
@@ -184,6 +213,11 @@ export const getOccupancyPattern = async (req, res) => {
       generated_at: new Date().toISOString(),
       building_pattern,
       zone_patterns,
+      matrix: zone_patterns.map((zone) => ({
+        zone_id: zone.zone_id,
+        zone_name: zone.zone_name,
+        hours: zone.pattern.map((entry) => entry.occupancy_pct),
+      })),
     });
   } catch (e) {
     return res.status(500).json({ error: e?.message || String(e) });

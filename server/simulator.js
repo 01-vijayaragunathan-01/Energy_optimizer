@@ -45,6 +45,17 @@ cron.schedule('*/30 * * * * *', async () => {
     // 4. Emit to clients via WebSocket
     if (io) {
       io.emit('energy_update', reading);
+      (reading.zones || []).forEach((zone) => {
+        io.emit('new_reading', {
+          zone: zone.zone_id,
+          timestamp: reading.timestamp,
+          kwh: zone.current_kw,
+          temp: zone.current_temp,
+          occupancy: zone.occupancy_pct,
+          building_total_kw: reading.total_kw,
+          zones: reading.zones,
+        });
+      });
     }
     
     // 5. Trigger Anomaly Detection if spike was injected
@@ -58,7 +69,19 @@ cron.schedule('*/30 * * * * *', async () => {
             });
             // We can just call the endpoint to save them and broadcast
             // Actually, best to just emit the raw anomalies and let clients fetch later
-            if (io) io.emit('anomaly_alert', anomalyData.anomalies[0]);
+            if (io) {
+              const anomaly = anomalyData.anomalies[0];
+              io.emit('anomaly_alert', anomaly);
+              io.emit('anomaly_detected', {
+                id: anomaly._id,
+                zone: anomaly.zone_id,
+                severity: anomaly.severity,
+                type: anomaly.detection_method,
+                value: anomaly.value_kw,
+                expected: anomaly.expected_kw,
+                confidence: anomaly.confidence_pct || 80,
+              });
+            }
           }
         } catch (e) {
           console.warn('[SIMULATOR] Anomaly detect trigger failed:', e.message);

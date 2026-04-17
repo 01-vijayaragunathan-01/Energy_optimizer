@@ -8,6 +8,7 @@ router.get('/live',               verifyJWT, getLive);
 router.get('/history',            verifyJWT, getHistory);
 router.get('/history/db',         verifyJWT, getDbHistory);
 router.get('/occupancy/pattern',  verifyJWT, getOccupancyPattern);
+router.get('/live/occupancy-pattern', verifyJWT, getOccupancyPattern);
 router.get('/adaptations',        verifyJWT, getAdaptations);
 
 export default router;

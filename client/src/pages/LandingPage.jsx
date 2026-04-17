@@ -1,147 +1,124 @@
-import { useNavigate, Navigate } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
+import { ArrowRight, Cpu, Radar, ShieldCheck, SunMedium } from 'lucide-react';
 
-export default function LandingPage({ live, kpis, dataSource }) {
+import StatusBadge from '../components/ui/StatusBadge.jsx';
+
+export default function LandingPage({ live, kpis, dataSource, authenticated }) {
   const navigate = useNavigate();
-  
-  // If already logged in, go straight to dashboard
-  const token = localStorage.getItem('auth_token');
-  if (token) return <Navigate to="/dashboard" replace />;
-  
-  const features = [
-    { icon:'🔬', title:'Physics-Based AI',        desc:'ASHRAE thermal load equations Q=UA(ΔT)+occupant_heat+solar_gain. Real engineering, not black-box ML.' },
-    { icon:'🧠', title:'AI Explainability',        desc:'Every HVAC decision explained in plain English: "Pre-cooling Z1 because solar peaks at 2 PM."' },
-    { icon:'🌡️', title:'Pre-Conditioning Logic',   desc:'Charges thermal mass before occupancy surge. Exactly how real building engineers design HVAC schedules.' },
-    { icon:'🗺️', title:'Zone×Hour Heatmap',        desc:'Interactive grid showing temp, lighting, and occupancy per zone per hour — visually stunning analytics.' },
-    { icon:'📉', title:'Isolation Forest Anomaly', desc:'Scikit-learn ML anomaly detection with Z-score baseline. Statistical, not hardcoded thresholds.' },
-    { icon:'☀️', title:'Salem, TN Tuned',          desc:'Weather model uses 34°C base temp, Tamil Nadu seasonal patterns, and OpenWeatherMap live data.' },
+
+  if (authenticated) return <Navigate to="/dashboard" replace />;
+
+  const metrics = [
+    { value: Number(kpis?.forecast_accuracy_mape ?? 6.4).toFixed(1), suffix: '%', label: 'MAPE target < 8%' },
+    { value: Number(kpis?.savings_pct ?? 18.2).toFixed(1), suffix: '%', label: 'Simulated savings vs baseline' },
+    { value: Number(kpis?.efficiency_score ?? 84).toFixed(0), suffix: '/100', label: 'Efficiency score' },
   ];
-  const stats = [
-    { value:'6.4%',   label:'MAPE',            sub:'Target <8%', green:true  },
-    { value:'<2s',    label:'Latency',          sub:'With cache', green:true  },
-    { value:'18%+',   label:'Energy Savings',   sub:'vs baseline',green:true  },
-    { value:'MERN+Py',label:'Stack',            sub:'Full-Stack', green:false },
+
+  const features = [
+    { icon: Cpu, title: 'Physics-based optimizer', description: 'The AI engine produces a baseline and an optimized schedule, then computes savings, cost impact, and MAPE from real generated readings.' },
+    { icon: Radar, title: 'Realtime operational visibility', description: 'Dashboard, schedule, anomalies, and comfort all update from live APIs plus standardized Socket.IO events.' },
+    { icon: ShieldCheck, title: 'Production controls', description: 'Role-based access, audit logging, rate limiting, httpOnly JWT cookies, and admin-safe system actions are wired end to end.' },
+    { icon: SunMedium, title: 'Scenario and weather awareness', description: 'Weather, tariff, occupancy, and HVAC efficiency all influence both schedule generation and the what-if simulator.' },
   ];
 
   return (
-    <div style={{ background:'#ffffff' }}>
-      {/* Navbar for Landing Page */}
-      <nav style={{ padding: '20px 48px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border)' }}>
-        <div style={{ fontWeight: 800, fontSize: '1.2rem', display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div style={{ width: 32, height: 32, borderRadius: 8, background: 'linear-gradient(135deg,#2563eb,#1d4ed8)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 16 }}>⚡</div>
-          EcoSmart
-        </div>
-        <div style={{ display: 'flex', gap: 16 }}>
-          <button className="btn-outline" onClick={() => navigate('/login')} style={{ padding:'8px 20px', borderRadius: 8 }}>Log In</button>
-          <button className="btn-primary" onClick={() => navigate('/register')} style={{ padding:'8px 20px', borderRadius: 8 }}>Get Started</button>
-        </div>
-      </nav>
-
-      {/* Hero */}
-      <section style={{ padding:'80px 48px 72px',maxWidth:1200,margin:'0 auto',textAlign:'center' }}>
-        <div style={{ display:'inline-flex',alignItems:'center',gap:8,padding:'5px 16px',borderRadius:99,background:'var(--blue-50)',border:'1px solid var(--blue-200)',fontSize:'0.77rem',fontWeight:700,color:'var(--blue-600)',marginBottom:28,letterSpacing:'0.04em' }}>
-          <div className="pulse-dot" style={{ width:7,height:7 }}/>
-          PS09 GreenTech | Industry — Otto's Hut
-        </div>
-        <h1 style={{ fontSize:'3.2rem',fontWeight:900,letterSpacing:'-0.04em',lineHeight:1.1,marginBottom:20,color:'var(--text-primary)' }}>
-          Intelligent Energy{' '}
-          <span style={{ background:'linear-gradient(135deg,#2563eb,#0891b2)',WebkitBackgroundClip:'text',WebkitTextFillColor:'transparent' }}>
-            Consumption
-          </span>
-          <br/>Optimizer
-        </h1>
-        <p style={{ fontSize:'1.1rem',color:'var(--text-secondary)',maxWidth:640,margin:'0 auto 36px',lineHeight:1.7 }}>
-          Physics-based HVAC optimization powered by ASHRAE thermal models, Isolation Forest anomaly detection,
-          and AI-generated strategy insights — built for real buildings in Tamil Nadu.
-        </p>
-        <div style={{ display:'flex',gap:14,justifyContent:'center',flexWrap:'wrap' }}>
-          <button className="btn-primary" onClick={() => navigate('/register')} style={{ padding:'12px 28px',fontSize:'1rem' }}>
-            Start Optimizing →
-          </button>
-        </div>
-
-        {/* Stats strip */}
-        <div style={{ display:'flex',justifyContent:'center',gap:32,flexWrap:'wrap',marginTop:52,paddingTop:40,borderTop:'1px solid var(--border)' }}>
-          {stats.map((s,i) => (
-            <div key={i} style={{ textAlign:'center' }}>
-              <div className="num" style={{ fontSize:'2rem',fontWeight:900,letterSpacing:'-0.04em',color:s.green?'var(--accent-primary)':'var(--text-primary)' }}>{s.value}</div>
-              <div style={{ fontWeight:700,fontSize:'0.85rem',color:'var(--text-primary)',marginTop:2 }}>{s.label}</div>
-              <div style={{ fontSize:'0.72rem',color:'var(--text-muted)' }}>{s.sub}</div>
+    <div style={{ minHeight: '100vh', background: 'var(--bg-base)', color: 'var(--text-primary)' }}>
+      <div style={{ maxWidth: 1280, margin: '0 auto', padding: '28px 24px 56px' }}>
+        <header className="split" style={{ alignItems: 'center', marginBottom: 42, flexWrap: 'wrap' }}>
+          <div className="inline">
+            <div className="sidebar__building-mark">
+              <Cpu size={20} color="var(--accent-green)" />
             </div>
-          ))}
-        </div>
-      </section>
-
-      {/* Live strip */}
-      {live && (
-        <section style={{ background:'linear-gradient(135deg,var(--blue-600),var(--blue-800))',padding:'20px 48px' }}>
-          <div style={{ maxWidth:1200,margin:'0 auto',display:'flex',gap:32,alignItems:'center',flexWrap:'wrap' }}>
-            <div style={{ color:'rgba(255,255,255,0.8)',fontSize:'0.75rem',fontWeight:700,textTransform:'uppercase',letterSpacing:'0.1em' }}>
-              ● Live Building Data
-            </div>
-            {[
-              { label:'Outdoor Temp', value:`${live.outdoor_temp_c}°C` },
-              { label:'Total Load',   value:`${live.total_kw} kW` },
-              { label:'Carbon Grid',  value:`${live.grid_carbon_intensity} kg/kWh` },
-              { label:'Weather',      value:live.weather_source==='openweathermap'?'🌐 Real':'〰 Sim' },
-              { label:'Data Source',  value:dataSource==='live'?'API Connected':'Demo Mode' },
-            ].map((m,i) => (
-              <div key={i}>
-                <div style={{ fontSize:'0.6rem',color:'rgba(255,255,255,0.6)',textTransform:'uppercase',letterSpacing:'0.08em',marginBottom:1 }}>{m.label}</div>
-                <div className="num" style={{ fontSize:'1.0rem',fontWeight:700,color:'#ffffff' }}>{m.value}</div>
-              </div>
-            ))}
-            <div style={{ marginLeft:'auto' }}>
-              <div style={{ fontSize:'0.6rem',color:'rgba(255,255,255,0.6)',textTransform:'uppercase',letterSpacing:'0.08em',marginBottom:1 }}>Efficiency</div>
-              <div className="num" style={{ fontSize:'1.0rem',fontWeight:700,color:'#86efac' }}>{kpis?.efficiency_score??84}/100</div>
+            <div>
+              <div className="nav-font" style={{ fontSize: '1.05rem' }}>TENSOR ’26 PS09</div>
+              <div className="text-secondary" style={{ fontSize: '0.82rem' }}>Industrial energy optimisation control room</div>
             </div>
           </div>
-        </section>
-      )}
+          <div className="inline inline--wrap">
+            <Link to="/feedback" className="btn-ghost">Public feedback</Link>
+            <button type="button" className="btn-ghost" onClick={() => navigate('/login')}>Log in</button>
+            <button type="button" className="btn-primary" onClick={() => navigate('/register')}>Create account</button>
+          </div>
+        </header>
 
-      {/* Features */}
-      <section style={{ padding:'72px 48px',maxWidth:1200,margin:'0 auto' }}>
-        <div style={{ textAlign:'center',marginBottom:48 }}>
-          <div className="section-title" style={{ marginBottom:10,color:'var(--blue-600)' }}>Core Technology</div>
-          <h2 style={{ fontSize:'2rem',fontWeight:800,letterSpacing:'-0.03em',color:'var(--text-primary)' }}>Built on Real Engineering</h2>
-          <p style={{ fontSize:'0.95rem',color:'var(--text-secondary)',marginTop:10 }}>Not fake ML — real ASHRAE physics, real statistical anomaly detection</p>
-        </div>
-        <div style={{ display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(295px,1fr))',gap:20 }}>
-          {features.map((f,i) => (
-            <div key={i} className="card" style={{ padding:'22px 24px',cursor:'default',transition:'all 0.2s' }} onMouseEnter={e=>{e.currentTarget.style.transform='translateY(-3px)';e.currentTarget.style.boxShadow='var(--shadow-lg)'}} onMouseLeave={e=>{e.currentTarget.style.transform='';e.currentTarget.style.boxShadow=''}}>
-              <div style={{ fontSize:'1.8rem',marginBottom:12 }}>{f.icon}</div>
-              <h3 style={{ fontWeight:700,fontSize:'0.95rem',marginBottom:8,color:'var(--text-primary)' }}>{f.title}</h3>
-              <p style={{ fontSize:'0.8rem',color:'var(--text-secondary)',lineHeight:1.6 }}>{f.desc}</p>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* 4-Layer Architecture Diagram */}
-      <section style={{ padding:'72px 48px',maxWidth:1200,margin:'0 auto',background: 'var(--blue-50)', borderRadius: 24 }}>
-        <div style={{ textAlign:'center',marginBottom:48 }}>
-          <div className="section-title" style={{ marginBottom:10,color:'var(--blue-600)' }}>System Architecture</div>
-          <h2 style={{ fontSize:'2rem',fontWeight:800,letterSpacing:'-0.03em',color:'var(--text-primary)' }}>4-Layer Data Pipeline</h2>
-          <p style={{ fontSize:'0.95rem',color:'var(--text-secondary)',marginTop:10 }}>Production-ready flow from ingestion to presentation</p>
-        </div>
-        
-        <div style={{ display:'flex', flexDirection:'column', gap:10 }}>
-          {[
-            { id: 1, name: 'INGESTION', desc: 'IoT Simulators, OpenWeatherMap, Socket.IO WebSockets', color: '#10b981' },
-            { id: 2, name: 'PROCESSING', desc: 'FastAPI Python Engine, Scikit-learn IF, Google Gemini', color: '#3b82f6' },
-            { id: 3, name: 'STORAGE', desc: 'MongoDB Atlas Collections (Weather, Zones, Energy, Schedules)', color: '#8b5cf6' },
-            { id: 4, name: 'PRESENTATION', desc: 'React/Vite Dashboard, Recharts Heatmaps, Real-time Toasts', color: '#f59e0b' },
-          ].map((l, i) => (
-            <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 20, background: '#fff', padding: '16px 24px', borderRadius: 12, boxShadow: 'var(--shadow-sm)', borderLeft: `6px solid ${l.color}` }}>
-              <div style={{ fontSize: '1.2rem', fontWeight: 800, color: l.color }}>LAYER {l.id}</div>
-              <div style={{ width: 2, height: 40, background: 'var(--border)' }}></div>
+        <section className="page-grid" style={{ gridTemplateColumns: '1.3fr 0.9fr', alignItems: 'stretch' }}>
+          <div className="card section-card" style={{ padding: 28 }}>
+            <div className="stack stack--lg">
+              <StatusBadge tone={dataSource === 'live' ? 'success' : 'warning'}>
+                {dataSource === 'live' ? 'Live system connected' : 'Demo fallback active'}
+              </StatusBadge>
               <div>
-                <div style={{ fontWeight: 700, fontSize: '1.1rem', color: 'var(--text-primary)' }}>{l.name}</div>
-                <div style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>{l.desc}</div>
+                <div className="text-muted" style={{ fontSize: '0.78rem', letterSpacing: '0.12em', textTransform: 'uppercase' }}>
+                  Smart Building Energy Optimisation Platform
+                </div>
+                <h1 className="nav-font" style={{ fontSize: 'clamp(2.8rem, 6vw, 4.6rem)', lineHeight: 1, marginTop: 12 }}>
+                  Mission-critical control for a smarter building.
+                </h1>
+                <p className="text-secondary" style={{ marginTop: 16, maxWidth: 720, fontSize: '1rem', lineHeight: 1.7 }}>
+                  Operate live zones, generate AI-backed schedules, validate forecast accuracy, triage anomalies,
+                  and run what-if simulations from one industrial dark-mode command centre.
+                </p>
+              </div>
+              <div className="inline inline--wrap">
+                <button type="button" className="btn-primary" onClick={() => navigate('/register')}>
+                  Enter platform
+                  <ArrowRight size={16} />
+                </button>
+                <button type="button" className="btn-secondary" onClick={() => navigate('/login')}>Operator login</button>
               </div>
             </div>
-          ))}
-        </div>
-      </section>
+          </div>
+
+          <div className="page-grid">
+            {metrics.map((metric) => (
+              <div key={metric.label} className="card section-card" style={{ padding: 22 }}>
+                <div className="metric-card__label">{metric.label}</div>
+                <div className="metric-card__value mono" style={{ marginTop: 10 }}>
+                  {metric.value}{metric.suffix}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {live ? (
+          <section className="card section-card" style={{ marginTop: 24 }}>
+            <div className="page-grid page-grid--cards-4">
+              <div>
+                <div className="metric-card__label">Outdoor temperature</div>
+                <div className="metric-card__value mono">{Number(live.outdoor_temp_c || 0).toFixed(1)}°C</div>
+              </div>
+              <div>
+                <div className="metric-card__label">Current power draw</div>
+                <div className="metric-card__value mono">{Number(live.total_kw || 0).toFixed(1)} kW</div>
+              </div>
+              <div>
+                <div className="metric-card__label">Weather source</div>
+                <div className="metric-card__value" style={{ fontSize: '1.1rem' }}>{live.weather_source || 'simulated'}</div>
+              </div>
+              <div>
+                <div className="metric-card__label">Tracked zones</div>
+                <div className="metric-card__value mono">{Number(kpis?.zone_count || live?.zones?.length || 0)}</div>
+              </div>
+            </div>
+          </section>
+        ) : null}
+
+        <section className="page-grid page-grid--cards-2" style={{ marginTop: 24 }}>
+          {features.map((feature) => {
+            const Icon = feature.icon;
+            return (
+              <div key={feature.title} className="card section-card" style={{ padding: 22 }}>
+                <div className="inline">
+                  <Icon size={18} color="var(--accent-green)" />
+                  <div className="nav-font" style={{ fontSize: '0.98rem' }}>{feature.title}</div>
+                </div>
+                <div className="text-secondary" style={{ marginTop: 12, lineHeight: 1.7 }}>{feature.description}</div>
+              </div>
+            );
+          })}
+        </section>
+      </div>
     </div>
   );
 }

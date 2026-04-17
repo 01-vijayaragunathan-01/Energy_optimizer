@@ -35,10 +35,15 @@ const scheduleSchema = new mongoose.Schema({
   generated_at:   { type: Date, default: Date.now },
   schedule:       [hourSchema],
   summary:        summarySchema,
+  baseline:       mongoose.Schema.Types.Mixed,
+  simulated:      mongoose.Schema.Types.Mixed,
   ai_insights:    [mongoose.Schema.Types.Mixed],
   key_decisions:  [mongoose.Schema.Types.Mixed],
+  explanation:    mongoose.Schema.Types.Mixed,
+  parameters:     mongoose.Schema.Types.Mixed,
   latency_ms:     Number,
   weather_source: { type: String, default: 'simulated' },
+  source:         { type: String, default: 'optimize' },
   
   // Top-level fields for easy querying
   savings_kwh:    Number,

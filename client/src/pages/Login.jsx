@@ -13,12 +13,7 @@ export default function Login() {
     setLoading(true);
     try {
       const res = await api.login(formData);
-      
-      // Store token and user info
-      localStorage.setItem('auth_token', res.token);
-      localStorage.setItem('user', JSON.stringify(res.user));
-      window.dispatchEvent(new Event('auth_token_changed'));
-
+      window.dispatchEvent(new Event('auth_changed'));
       toast.success(`Welcome back, ${res.user.username}!`);
       navigate('/dashboard');
     } catch (err) {
@@ -52,7 +47,7 @@ export default function Login() {
           </button>
         </form>
         <p style={{ textAlign: 'center', marginTop: 24, fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
-          Don't have an account? <Link to="/register" style={{ color: 'var(--blue-600)', fontWeight: 600, textDecoration: 'none' }}>Sign Up</Link>
+          Don't have an account? <Link to="/register" style={{ color: 'var(--accent-blue)', fontWeight: 600, textDecoration: 'none' }}>Sign Up</Link>
         </p>
       </div>
     </div>

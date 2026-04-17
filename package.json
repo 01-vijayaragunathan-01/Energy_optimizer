@@ -7,12 +7,15 @@
     "install:ai": ".\\.venv\\Scripts\\python.exe -m pip install -r ai_engine\\requirements.txt",
     "server": "npm run dev --prefix server",
     "client": "npm run dev --prefix client",
-    "ai": ".\\.venv\\Scripts\\python.exe ai_engine\\main.py",
+    "ai": ".\\.venv\\Scripts\\uvicorn.exe ai_engine.main:app --host 0.0.0.0 --port 8000 --reload",
     "dev": "concurrently --names \"AI,SERVER,CLIENT\" --prefix-colors \"cyan,green,magenta\" \"npm run ai\" \"npm run server\" \"npm run client\"",
     "start:server": "npm run dev --prefix server",
     "start:client": "npm run dev --prefix client"
   },
   "devDependencies": {
     "concurrently": "^8.2.2"
+  },
+  "dependencies": {
+    "full": "^1.0.1"
   }
 }

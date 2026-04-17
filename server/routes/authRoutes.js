@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { body, validationResult } from 'express-validator';
-import { login, register } from '../controllers/authController.js';
+import { getCurrentSession, login, logout, register } from '../controllers/authController.js';
+import { verifyJWT } from '../middleware/verifyJWT.js';
 
 const router = Router();
 
@@ -17,6 +18,8 @@ router.post(
   body('username').isString().trim().isLength({ min: 3, max: 32 }),
   body('email').isEmail().normalizeEmail(),
   body('password').isString().isLength({ min: 8, max: 128 }),
+  body('role').optional().isIn(['admin', 'operator', 'viewer']),
+  body('adminCreate').optional().isBoolean(),
   validate,
   register
 );
@@ -28,5 +31,8 @@ router.post(
   validate,
   login
 );
+
+router.post('/logout', logout);
+router.get('/me', verifyJWT, getCurrentSession);
 
 export default router;

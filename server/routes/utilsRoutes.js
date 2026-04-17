@@ -6,5 +6,6 @@ const router = Router();
 
 router.get('/db/stats',          verifyJWT, getDbStats);
 router.post('/accuracy/validate',verifyJWT, validateAccuracy);
+router.post('/utils/validate',   verifyJWT, validateAccuracy);
 
 export default router;

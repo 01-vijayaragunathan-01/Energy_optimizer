@@ -13,12 +13,7 @@ export default function Register() {
     setLoading(true);
     try {
       const res = await api.register(formData);
-      
-      // Store token and user info
-      localStorage.setItem('auth_token', res.token);
-      localStorage.setItem('user', JSON.stringify(res.user));
-      window.dispatchEvent(new Event('auth_token_changed'));
-
+      window.dispatchEvent(new Event('auth_changed'));
       toast.success(`Account created! Welcome, ${res.user.username}!`);
       navigate('/dashboard');
     } catch (err) {
@@ -59,7 +54,7 @@ export default function Register() {
           </button>
         </form>
         <p style={{ textAlign: 'center', marginTop: 24, fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
-          Already have an account? <Link to="/login" style={{ color: 'var(--blue-600)', fontWeight: 600, textDecoration: 'none' }}>Log In</Link>
+          Already have an account? <Link to="/login" style={{ color: 'var(--accent-blue)', fontWeight: 600, textDecoration: 'none' }}>Log In</Link>
         </p>
       </div>
     </div>

@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
+import cookieParser from 'cookie-parser';
+import helmet from 'helmet';
 import cron from 'node-cron';
 import { createServer } from 'http';
 import { Server } from 'socket.io';
@@ -19,28 +21,34 @@ import energyRoutes   from './routes/energyRoutes.js';
 import weatherRoutes  from './routes/weatherRoutes.js';
 import authRoutes     from './routes/authRoutes.js';
 import feedbackRoutes from './routes/feedbackRoutes.js';
+import simulateRoutes from './routes/simulateRoutes.js';
+import adminRoutes    from './routes/adminRoutes.js';
+import userRoutes     from './routes/userRoutes.js';
 
 // CRON helpers (imported lazily to avoid circular at startup)
 import { refreshScheduleCache } from './controllers/scheduleController.js';
 import { refreshAnomalyCache }  from './controllers/anomalyController.js';
 import { runComfortAdjustmentCycle } from './controllers/feedbackController.js';
+import { healthCheck } from './controllers/healthController.js';
 
 const app  = express();
 const PORT = process.env.PORT || 3001;
+const NODE_ENV = process.env.NODE_ENV || 'development';
+const isDev = NODE_ENV !== 'production';
 
-const defaultAllowedOrigins = [
-  'http://localhost:5173',
-  'http://127.0.0.1:5173',
-  'http://localhost:3000',
-  'http://127.0.0.1:3000',
-];
+const defaultAllowedOrigins = isDev
+  ? [
+      'http://localhost:5173',
+      'http://127.0.0.1:5173',
+      'http://localhost:3000',
+      'http://127.0.0.1:3000',
+    ]
+  : [];
 
-const allowedOrigins = (process.env.ALLOWED_ORIGINS || defaultAllowedOrigins.join(','))
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || process.env.APP_ORIGIN || defaultAllowedOrigins.join(','))
   .split(',')
   .map(s => s.trim())
   .filter(Boolean);
-
-const isDev = (process.env.NODE_ENV || 'development') !== 'production';
 
 const isLocalNetworkOrigin = (origin) => {
   try {
@@ -70,7 +78,6 @@ const allowOrigin = (origin, cb) => {
   if (!origin) return cb(null, true);
   if (allowedOrigins.includes(origin)) return cb(null, true);
 
-  // Dev convenience: allow local network origins for QR/mobile testing.
   if (isDev && isLocalNetworkOrigin(origin)) {
     console.warn('[CORS] Allowing dev local-network origin:', origin);
     return cb(null, true);
@@ -88,7 +95,7 @@ const corsOptions = {
 // Socket.IO setup
 const httpServer = createServer(app);
 export const io = new Server(httpServer, {
-  cors: { origin: allowOrigin, methods: ['GET', 'POST'], credentials: true },
+  cors: { origin: allowOrigin, methods: ['GET', 'POST', 'PATCH', 'DELETE'], credentials: true },
 });
 
 io.on('connection', (socket) => {
@@ -98,7 +105,10 @@ io.on('connection', (socket) => {
 
 // ── Middleware ────────────────────────────────────────────────────────────────
 app.use(cors(corsOptions));
+app.use(helmet());
+app.use(cookieParser());
 app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
 
 // Response-time header
 app.use((req, res, next) => {
@@ -121,6 +131,9 @@ app.use('/api', zoneRoutes);
 app.use('/api', energyRoutes);
 app.use('/api', weatherRoutes);
 app.use('/api', feedbackRoutes);
+app.use('/api', simulateRoutes);
+app.use('/api', adminRoutes);
+app.use('/api', userRoutes);
 app.use('/api/auth', authRoutes);
 
 // 404 fallback
@@ -143,6 +156,21 @@ cron.schedule('*/30 * * * * *', () => {
   runComfortAdjustmentCycle((eventName, payload) => {
     if (io) io.emit(eventName, payload);
   });
+});
+
+// Every 60 seconds — publish service health summary
+cron.schedule('* * * * *', async () => {
+  try {
+    const req = {};
+    const res = {
+      json(payload) {
+        if (io) io.emit('health_update', { ...payload, timestamp: new Date().toISOString() });
+      },
+    };
+    await healthCheck(req, res);
+  } catch (error) {
+    console.warn('[CRON] Health update failed:', error?.message || error);
+  }
 });
 
 // ── Start ─────────────────────────────────────────────────────────────────────

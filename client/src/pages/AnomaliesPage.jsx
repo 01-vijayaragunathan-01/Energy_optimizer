@@ -1,145 +1,583 @@
-export default function AnomaliesPage({ anomalies, dataSource }) {
-  const list = anomalies?.anomalies || [];
-  const criticals = list.filter(a => a.severity === 'critical');
-  const warnings  = list.filter(a => a.severity === 'warning');
-  const methods   = anomalies?.detection_methods || ['z_score'];
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { AlertTriangle, Search, ShieldAlert, Siren, Sparkles, Wrench } from 'lucide-react';
+import toast from 'react-hot-toast';
+
+import EmptyState from '../components/ui/EmptyState.jsx';
+import PageHeader from '../components/ui/PageHeader.jsx';
+import StatusBadge from '../components/ui/StatusBadge.jsx';
+import { useAppContext } from '../context/AppContext.jsx';
+import { api } from '../utils/api.js';
+
+function severityTone(severity) {
+  if (severity === 'critical') return 'danger';
+  if (severity === 'warning') return 'warning';
+  return 'info';
+}
+
+function explainMethodology(anomaly) {
+  if (String(anomaly?.detection_method || '').includes('isolation')) {
+    return `IsolationForest flagged this zone with score ${Number(anomaly?.isolation_score || 0).toFixed(3)}, indicating an unusual pattern compared with its recent behaviour.`;
+  }
+  if (Number.isFinite(Number(anomaly?.z_score))) {
+    return `The observed value was ${Math.abs(Number(anomaly.z_score)).toFixed(2)} sigma from the expected mean, which exceeds the configured operating band.`;
+  }
+  return 'The gateway classified this as a threshold breach because the observed value diverged materially from the baseline expectation.';
+}
+
+function durationLabel(minutes) {
+  const total = Number(minutes || 0);
+  if (total < 60) return `${total} min`;
+  const hours = Math.floor(total / 60);
+  const remainder = total % 60;
+  return remainder ? `${hours}h ${remainder}m` : `${hours}h`;
+}
+
+function DetailTooltip({ active, payload, label }) {
+  if (!active || !payload?.length) return null;
+  return (
+    <div className="card" style={{ padding: 14, minWidth: 160 }}>
+      <div className="text-secondary" style={{ marginBottom: 6, fontSize: '0.78rem' }}>{new Date(label).toLocaleString()}</div>
+      <div className="stack stack--sm">
+        {payload.map((item) => (
+          <div key={item.dataKey} className="split">
+            <span>{item.name}</span>
+            <span className="mono" style={{ color: item.color }}>{Number(item.value || 0).toFixed(2)}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function OverrideModal({ zone, form, onChange, onClose, onSubmit, submitting }) {
+  if (!zone) return null;
 
   return (
-    <div>
-      {/* Summary cards */}
-      <div style={{ display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:14,marginBottom:24 }}>
-        {[
-          { label:'Total Detected', value:list.length, color:'var(--text-primary)', bg:'var(--bg-input)',    icon:'📋' },
-          { label:'Critical',       value:criticals.length, color:'var(--accent-red)',    bg:'var(--accent-red-bg)',  icon:'🔴' },
-          { label:'Warnings',       value:warnings.length,  color:'var(--accent-amber)',  bg:'var(--accent-amber-bg)',icon:'⚠️' },
-          { label:'Timestamp',      value:new Date().toLocaleTimeString('en-IN',{ hour:'numeric',minute:'2-digit',hour12:true }), color:'var(--text-muted)', bg:'var(--bg-input)', icon:'🕐' },
-        ].map((m,i) => (
-          <div key={i} className="card" style={{ padding:'16px 20px',background:m.bg }}>
-            <div className="section-title" style={{ marginBottom:8 }}>{m.label}</div>
-            <div style={{ display:'flex',justifyContent:'space-between',alignItems:'center' }}>
-              <span className="num" style={{ fontSize:'1.6rem',fontWeight:800,color:m.color }}>{m.value}</span>
-              <span style={{ fontSize:'1.4rem' }}>{m.icon}</span>
-            </div>
-          </div>
-        ))}
-      </div>
+    <div
+      style={{
+        position: 'fixed',
+        inset: 0,
+        background: 'rgba(10, 13, 18, 0.82)',
+        backdropFilter: 'blur(6px)',
+        display: 'grid',
+        placeItems: 'center',
+        padding: 20,
+        zIndex: 45,
+      }}
+    >
+      <div className="card section-card" style={{ width: '100%', maxWidth: 460 }}>
+        <PageHeader
+          eyebrow="Shortcut"
+          title={`Override ${zone.name}`}
+          description="Apply a setpoint override straight from anomaly triage."
+          action={<button type="button" className="btn-ghost" onClick={onClose}>Close</button>}
+        />
 
-      {/* Detection method pills */}
-      <div style={{ display:'flex',gap:8,marginBottom:18,alignItems:'center' }}>
-        <span className="section-title">Detection Methods:</span>
-        {methods.map(m => (
-          <span key={m} className={`badge ${m==='isolation_forest'?'badge-blue':m==='combined'?'badge-green':'badge-gray'}`}>
-            {m==='isolation_forest'?'🤖 Isolation Forest':m==='z_score'?'📊 Z-Score':'🔗 Combined'}
-          </span>
-        ))}
-        {dataSource === 'demo' && <span className="badge badge-amber">⚠️ Demo data — start backend for live detection</span>}
-      </div>
-
-      {/* Alerts list */}
-      {list.length === 0 ? (
-        <div className="card" style={{ padding:'60px 40px',textAlign:'center' }}>
-          <div style={{ fontSize:'3rem',marginBottom:16 }}>✅</div>
-          <div style={{ fontWeight:700,fontSize:'1.1rem',color:'var(--accent-green)',marginBottom:8 }}>No Anomalies Detected</div>
-          <div style={{ fontSize:'0.85rem',color:'var(--text-secondary)' }}>
-            All zones operating within normal ranges. Z-score threshold: ±2.5σ
+        <div className="stack">
+          <label className="stack stack--sm">
+            <span className="text-secondary">HVAC mode</span>
+            <select value={form.hvacMode} onChange={(event) => onChange('hvacMode', event.target.value)}>
+              <option value="Cooling">Cooling</option>
+              <option value="Heating">Heating</option>
+              <option value="Standby">Standby</option>
+              <option value="Off">Off</option>
+            </select>
+          </label>
+          <label className="stack stack--sm">
+            <span className="text-secondary">Setpoint (°C)</span>
+            <input type="number" min="16" max="32" step="0.5" value={form.setpoint} onChange={(event) => onChange('setpoint', event.target.value)} />
+          </label>
+          <label className="stack stack--sm">
+            <span className="text-secondary">Lighting level ({form.lightingLevel}%)</span>
+            <input type="range" min="0" max="100" value={form.lightingLevel} onChange={(event) => onChange('lightingLevel', event.target.value)} />
+          </label>
+          <div className="split">
+            <StatusBadge tone="warning">Admin-only action</StatusBadge>
+            <button type="button" className="btn-primary" disabled={submitting} onClick={onSubmit}>
+              {submitting ? 'Applying…' : 'Override zone'}
+            </button>
           </div>
         </div>
-      ) : (
-        <div style={{ display:'flex',flexDirection:'column',gap:10,marginBottom:24 }}>
-          {list.map((a,i) => (
-            <div key={a._id||i} className="card" style={{
-              padding:'16px 20px',
-              borderLeft: `4px solid ${a.severity==='critical'?'var(--accent-red)':'var(--accent-amber)'}`,
-            }}>
-              <div style={{ display:'flex',justifyContent:'space-between',alignItems:'flex-start',gap:12,flexWrap:'wrap' }}>
-                <div style={{ flex:1 }}>
-                  <div style={{ display:'flex',alignItems:'center',gap:9,marginBottom:6 }}>
-                    <span style={{ fontSize:'1.1rem' }}>{a.severity==='critical'?'🔴':'⚠️'}</span>
-                    <span style={{ fontWeight:700,fontSize:'0.9rem',color:'var(--text-primary)' }}>{a.zone_name}</span>
-                    <span className={`badge ${a.severity==='critical'?'badge-red':'badge-amber'}`}>
-                      {a.severity.toUpperCase()}
-                    </span>
-                    <span className={`badge ${a.detection_method==='combined'?'badge-blue':a.detection_method==='isolation_forest'?'badge-green':'badge-gray'}`}>
-                      {a.detection_method==='combined'?'Combined':a.detection_method==='isolation_forest'?'IF':'Z-Score'}
-                    </span>
-                  </div>
-                  <div style={{ fontSize:'0.82rem',color:'var(--text-secondary)',lineHeight:1.5 }}>{a.message}</div>
-                  <div style={{ fontSize:'0.7rem',color:'var(--text-muted)',marginTop:6 }}>
-                    {new Date(a.timestamp).toLocaleString('en-IN',{ dateStyle:'medium',timeStyle:'short' })}
-                  </div>
-                </div>
-                <div style={{ display:'flex',gap:20,flexShrink:0 }}>
-                  <div style={{ textAlign:'right' }}>
-                    <div className="section-title" style={{ marginBottom:3 }}>Actual</div>
-                    <div className="num" style={{ fontSize:'1.1rem',fontWeight:800,color:a.severity==='critical'?'var(--accent-red)':'var(--accent-amber)' }}>{a.value_kw} kW</div>
-                  </div>
-                  <div style={{ textAlign:'right' }}>
-                    <div className="section-title" style={{ marginBottom:3 }}>Expected</div>
-                    <div className="num" style={{ fontSize:'1.1rem',fontWeight:800,color:'var(--text-muted)' }}>{a.expected_kw} kW</div>
-                  </div>
-                  <div style={{ textAlign:'right' }}>
-                    <div className="section-title" style={{ marginBottom:3 }}>Z-Score</div>
-                    <div className="num" style={{ fontSize:'1.1rem',fontWeight:800,color:'var(--accent-primary)' }}>{a.z_score}</div>
-                  </div>
-                  {a.isolation_score != null && (
-                    <div style={{ textAlign:'right' }}>
-                      <div className="section-title" style={{ marginBottom:3 }}>IF Score</div>
-                      <div className="num" style={{ fontSize:'1.1rem',fontWeight:800,color:'#7c3aed' }}>{a.isolation_score?.toFixed(3)}</div>
+      </div>
+    </div>
+  );
+}
+
+export default function AnomaliesPage({ anomalies, dataSource }) {
+  const { user, handleRefresh } = useAppContext();
+  const [activeData, setActiveData] = useState(anomalies);
+  const [stats, setStats] = useState(anomalies?.summary || null);
+  const [resolved, setResolved] = useState({ anomalies: [], page: 1, pageSize: 8, total: 0 });
+  const [selectedId, setSelectedId] = useState(null);
+  const [selectedDetail, setSelectedDetail] = useState(null);
+  const [noteById, setNoteById] = useState({});
+  const [resolutionById, setResolutionById] = useState({});
+  const [resolvedOpen, setResolvedOpen] = useState(true);
+  const [zones, setZones] = useState([]);
+  const [overrideZone, setOverrideZone] = useState(null);
+  const [overrideForm, setOverrideForm] = useState({ hvacMode: 'Cooling', setpoint: 23, lightingLevel: 60 });
+  const [overrideSubmitting, setOverrideSubmitting] = useState(false);
+
+  const isAdmin = user?.role === 'admin';
+  const canOperate = user?.role === 'admin' || user?.role === 'operator';
+
+  const loadPageData = async (page = resolved.page || 1) => {
+    try {
+      const [liveAnomalies, liveStats, resolvedRows, zoneRows] = await Promise.all([
+        api.getAnomalies(),
+        api.getAnomalyStats(),
+        api.getResolvedAnomalies(page, resolved.pageSize || 8),
+        api.getZones().catch(() => []),
+      ]);
+
+      setActiveData(liveAnomalies);
+      setStats(liveStats);
+      setResolved(resolvedRows);
+      setZones(Array.isArray(zoneRows) ? zoneRows : []);
+    } catch (error) {
+      toast.error(error?.message || 'Failed to load anomalies');
+    }
+  };
+
+  useEffect(() => {
+    loadPageData(1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!selectedId) {
+      setSelectedDetail(null);
+      return;
+    }
+
+    let active = true;
+    api.getAnomalyDetail(selectedId)
+      .then((detail) => {
+        if (active) setSelectedDetail(detail);
+      })
+      .catch((error) => {
+        if (active) toast.error(error?.message || 'Failed to load anomaly detail');
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [selectedId]);
+
+  const activeAnomalies = useMemo(
+    () => (activeData?.anomalies || []).filter((item) => item.status !== 'resolved'),
+    [activeData],
+  );
+
+  const runAction = async (id, action, request) => {
+    try {
+      await request();
+      toast.success(action);
+      await loadPageData(resolved.page || 1);
+      if (selectedId === id) {
+        const detail = await api.getAnomalyDetail(id).catch(() => null);
+        setSelectedDetail(detail);
+      }
+      await handleRefresh?.();
+    } catch (error) {
+      toast.error(error?.message || `${action} failed`);
+    }
+  };
+
+  const openOverride = (anomaly) => {
+    const zone = zones.find((item) => item.zone_id === anomaly.zone_id);
+    if (!zone) {
+      toast.error('Zone record not found for this anomaly');
+      return;
+    }
+    setOverrideZone(zone);
+    setOverrideForm({
+      hvacMode: zone.activeOverride?.hvacMode || 'Cooling',
+      setpoint: zone.activeOverride?.setpoint ?? 23,
+      lightingLevel: zone.activeOverride?.lightingLevel ?? 60,
+    });
+  };
+
+  const submitOverride = async () => {
+    if (!overrideZone) return;
+    setOverrideSubmitting(true);
+    try {
+      await api.overrideZone(overrideZone._id, {
+        hvacMode: overrideForm.hvacMode,
+        setpoint: Number(overrideForm.setpoint),
+        lightingLevel: Number(overrideForm.lightingLevel),
+        durationType: 'next_event',
+        hours: 1,
+      });
+      toast.success(`Override applied to ${overrideZone.name}`);
+      setOverrideZone(null);
+      await handleRefresh?.();
+    } catch (error) {
+      toast.error(error?.message || 'Failed to override zone');
+    } finally {
+      setOverrideSubmitting(false);
+    }
+  };
+
+  const statCards = [
+    { label: 'Total active', value: stats?.active ?? activeAnomalies.length, tone: 'danger', icon: Siren },
+    { label: 'Resolved today', value: stats?.resolvedToday ?? 0, tone: 'success', icon: ShieldAlert },
+    { label: 'Mean time to resolve', value: durationLabel(stats?.meanTimeToResolveMinutes || 0), tone: 'warning', icon: Wrench },
+    { label: 'Zones affected', value: stats?.zonesAffected ?? 0, tone: 'info', icon: AlertTriangle },
+  ];
+
+  return (
+    <div className="page-grid">
+      <PageHeader
+        eyebrow="Incident response"
+        title="Anomaly Management"
+        description={`Active anomaly triage, rechecks, audit trail, and resolved history${dataSource === 'demo' ? ' (demo fallback available)' : ''}.`}
+        action={<StatusBadge tone={activeAnomalies.length ? 'danger' : 'success'}>{activeAnomalies.length} unresolved</StatusBadge>}
+      />
+
+      <div className="page-grid page-grid--cards-4">
+        {statCards.map((card) => {
+          const Icon = card.icon;
+          return (
+            <section key={card.label} className="card section-card">
+              <div className="split">
+                <div className="metric-card__label">{card.label}</div>
+                <Icon size={16} color="var(--text-secondary)" />
+              </div>
+              <div className="metric-card__value" style={{ marginTop: 10 }}>{card.value}</div>
+              <div className="metric-card__subtext">
+                <StatusBadge tone={card.tone}>{card.tone === 'danger' ? 'Requires attention' : 'Operational metric'}</StatusBadge>
+              </div>
+            </section>
+          );
+        })}
+      </div>
+
+      <section className="card section-card">
+        <PageHeader
+          eyebrow="Section C"
+          title="Anomaly frequency"
+          description="Seven-day anomaly occurrence trend sourced from the database."
+        />
+        {(stats?.frequency || []).length ? (
+          <ResponsiveContainer width="100%" height={220}>
+            <AreaChart data={stats.frequency}>
+              <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" />
+              <XAxis dataKey="day" tick={{ fill: 'var(--text-secondary)', fontSize: 11 }} />
+              <YAxis tick={{ fill: 'var(--text-secondary)', fontSize: 11 }} />
+              <Tooltip />
+              <Area type="monotone" dataKey="count" fill="rgba(239,68,68,0.16)" stroke="var(--accent-red)" strokeWidth={2.5} />
+            </AreaChart>
+          </ResponsiveContainer>
+        ) : (
+          <EmptyState title="Frequency trend will appear here" description="Once the anomaly collection has multi-day history, this panel will show incident density over the last week." />
+        )}
+      </section>
+
+      <section className="card section-card">
+        <PageHeader
+          eyebrow="Section A"
+          title="Active anomalies"
+          description="Every action below hits a real backend endpoint and persists lifecycle updates."
+        />
+
+        {activeAnomalies.length ? (
+          <div className="stack">
+            {activeAnomalies.map((anomaly) => (
+              <div
+                key={anomaly._id}
+                className={`card ${selectedId === anomaly._id ? 'is-active' : ''}`}
+                style={{ padding: 18, cursor: 'pointer' }}
+                onClick={() => setSelectedId(anomaly._id)}
+              >
+                <div className="split" style={{ alignItems: 'flex-start', gap: 18 }}>
+                  <div className="stack" style={{ flex: 1 }}>
+                    <div className="inline inline--wrap">
+                      <StatusBadge tone={severityTone(anomaly.severity)}>{String(anomaly.severity || 'info').toUpperCase()}</StatusBadge>
+                      <StatusBadge tone="warning">{anomaly.status || 'active'}</StatusBadge>
+                      <span className="nav-font" style={{ fontSize: '0.96rem' }}>{anomaly.zone_name}</span>
                     </div>
-                  )}
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, justifyContent: 'center' }}>
-                    <button className="btn-primary" style={{ padding: '6px 14px', fontSize: '0.75rem', whiteSpace: 'nowrap' }} onClick={() => alert('Anomaly Resolved!')}>
-                      Resolve
-                    </button>
-                    {a.acknowledged ? null : (
-                      <button className="btn-outline" style={{ padding: '6px 14px', fontSize: '0.75rem', whiteSpace: 'nowrap' }} onClick={() => alert('Anomaly Acknowledged')}>
-                        Acknowledge
+                    <div className="text-secondary" style={{ fontSize: '0.82rem' }}>
+                      {new Date(anomaly.timestamp).toLocaleString()} • {anomaly.anomaly_type || anomaly.detection_method}
+                    </div>
+                    <div style={{ fontSize: '0.92rem' }}>{anomaly.message}</div>
+                    <div className="inline inline--wrap text-secondary" style={{ fontSize: '0.78rem' }}>
+                      <span>Current: <span className="mono">{Number(anomaly.value_kw || 0).toFixed(2)} kW</span></span>
+                      <span>Expected: <span className="mono">{Number(anomaly.expected_kw || 0).toFixed(2)} kW</span></span>
+                      <span>3σ threshold: <span className="mono">{Number(anomaly.threshold_kw || 0).toFixed(2)} kW</span></span>
+                      <span>Confidence: <span className="mono">{Number(anomaly.confidence_pct || 0).toFixed(0)}%</span></span>
+                      <span>Duration: <span className="mono">{durationLabel(anomaly.duration_minutes)}</span></span>
+                    </div>
+                  </div>
+
+                  <div className="stack stack--sm" style={{ width: 'min(360px, 100%)' }} onClick={(event) => event.stopPropagation()}>
+                    {canOperate ? (
+                      <div className="inline inline--wrap">
+                        <button type="button" className="btn-secondary" onClick={() => runAction(anomaly._id, 'Anomaly acknowledged', () => api.acknowledgeAnomaly(anomaly._id))}>
+                          Acknowledge
+                        </button>
+                        <button type="button" className="btn-secondary" onClick={() => runAction(anomaly._id, 'Anomaly rechecked', () => api.recheckAnomaly(anomaly._id))}>
+                          Trigger Recheck
+                        </button>
+                        {isAdmin ? (
+                          <button type="button" className="btn-ghost" onClick={() => openOverride(anomaly)}>
+                            Override Zone Setpoint
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    <textarea
+                      placeholder="Investigation note"
+                      value={noteById[anomaly._id] || ''}
+                      onChange={(event) => setNoteById((current) => ({ ...current, [anomaly._id]: event.target.value }))}
+                    />
+                    <div className="split">
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={!canOperate}
+                        onClick={() => runAction(
+                          anomaly._id,
+                          'Investigation note saved',
+                          () => api.investigateAnomaly(anomaly._id, { note: noteById[anomaly._id] || '' }),
+                        )}
+                      >
+                        Investigate
                       </button>
-                    )}
+                      <StatusBadge tone="ai">{explainMethodology(anomaly)}</StatusBadge>
+                    </div>
+
+                    {isAdmin ? (
+                      <>
+                        <textarea
+                          placeholder="Required resolution note"
+                          value={resolutionById[anomaly._id] || ''}
+                          onChange={(event) => setResolutionById((current) => ({ ...current, [anomaly._id]: event.target.value }))}
+                        />
+                        <button
+                          type="button"
+                          className="btn-danger"
+                          disabled={!resolutionById[anomaly._id]?.trim()}
+                          onClick={() => runAction(
+                            anomaly._id,
+                            'Anomaly resolved',
+                            () => api.resolveAnomaly(anomaly._id, { resolutionNote: resolutionById[anomaly._id] }),
+                          )}
+                        >
+                          Resolve
+                        </button>
+                      </>
+                    ) : null}
                   </div>
                 </div>
               </div>
-            </div>
-          ))}
-        </div>
-      )}
+            ))}
+          </div>
+        ) : (
+          <EmptyState title="No active anomalies right now" description="The control room is quiet. New anomaly detections will appear here in realtime and sync into the badge count in the sidebar." />
+        )}
+      </section>
 
-      {/* Methodology */}
-      <div className="card" style={{ padding:20,borderTop:'3px solid var(--blue-200)' }}>
-        <div style={{ fontWeight:700,fontSize:'0.9rem',marginBottom:14,color:'var(--text-primary)' }}>📐 Detection Methodology</div>
-        <div style={{ display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(260px,1fr))',gap:14 }}>
-          {[
-            { title:'Z-Score Statistical', icon:'📊', items:[
-              'Uses 72-hour historical baseline',
-              'Flags readings >2.5σ from mean',
-              'Zone-specific variance tracking',
-              'Salem, TN temperature calibrated',
-            ]},
-            { title:'Isolation Forest (ML)', icon:'🤖', items:[
-              'scikit-learn IsolationForest(contamination=0.05)',
-              'Trained on 48-hour rolling window',
-              'Random partitioning hyperplane',
-              'Decision score: lower = more anomalous',
-            ]},
-            { title:'Combined Mode', icon:'🔗', items:[
-              'Both methods run simultaneously',
-              'De-duplicated by zone_id + timestamp',
-              'Stored in MongoDB with both scores',
-              'Confidence boosted when both agree',
-            ]},
-          ].map((m,i) => (
-            <div key={i} style={{ padding:'14px 16px',borderRadius:10,background:'var(--bg-input)',border:'1px solid var(--border)' }}>
-              <div style={{ display:'flex',alignItems:'center',gap:8,marginBottom:10 }}>
-                <span style={{ fontSize:'1.2rem' }}>{m.icon}</span>
-                <span style={{ fontWeight:700,fontSize:'0.82rem',color:'var(--text-primary)' }}>{m.title}</span>
-              </div>
-              <ul style={{ paddingLeft:14,fontSize:'0.75rem',color:'var(--text-secondary)',lineHeight:1.8 }}>
-                {m.items.map((it,j) => <li key={j}>{it}</li>)}
-              </ul>
+      <section className="card section-card">
+        <PageHeader
+          eyebrow="Section D"
+          title="Resolved anomalies"
+          description="Paginated audit history of resolved events."
+          action={
+            <div className="inline inline--wrap">
+              {isAdmin ? (
+                <button type="button" className="btn-danger" onClick={() => runAction('resolved', 'Resolved history cleared', () => api.clearResolvedAnomalies())}>
+                  Clear history
+                </button>
+              ) : null}
+              <button type="button" className="btn-ghost" onClick={() => setResolvedOpen((open) => !open)}>
+                {resolvedOpen ? 'Collapse' : 'Expand'}
+              </button>
             </div>
-          ))}
-        </div>
-      </div>
+          }
+        />
+
+        {resolvedOpen ? (
+          <div className="stack">
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Resolved</th>
+                    <th>Zone</th>
+                    <th>Severity</th>
+                    <th>Resolved by</th>
+                    <th>Resolution note</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(resolved.anomalies || []).map((anomaly) => (
+                    <tr key={anomaly._id}>
+                      <td>{anomaly.resolvedAt ? new Date(anomaly.resolvedAt).toLocaleString() : '—'}</td>
+                      <td>{anomaly.zone_name}</td>
+                      <td><StatusBadge tone={severityTone(anomaly.severity)}>{anomaly.severity}</StatusBadge></td>
+                      <td>{anomaly.resolvedBy || 'system'}</td>
+                      <td>{anomaly.resolutionNote || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="split">
+              <StatusBadge tone="neutral">Page {resolved.page || 1} of {Math.max(1, Math.ceil((resolved.total || 0) / (resolved.pageSize || 8)))}</StatusBadge>
+              <div className="inline">
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  disabled={(resolved.page || 1) <= 1}
+                  onClick={() => loadPageData((resolved.page || 1) - 1)}
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  disabled={(resolved.page || 1) >= Math.ceil((resolved.total || 0) / (resolved.pageSize || 8))}
+                  onClick={() => loadPageData((resolved.page || 1) + 1)}
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+      </section>
+
+      {selectedId ? (
+        <aside
+          style={{
+            position: 'fixed',
+            right: 0,
+            top: 0,
+            bottom: 0,
+            width: 'min(540px, 100%)',
+            background: 'rgba(17, 22, 32, 0.98)',
+            borderLeft: '1px solid var(--border)',
+            padding: 20,
+            overflow: 'auto',
+            zIndex: 35,
+            boxShadow: '-20px 0 40px rgba(0,0,0,0.24)',
+          }}
+        >
+          <PageHeader
+            eyebrow="Section B"
+            title={selectedDetail?.zone_name || 'Anomaly detail'}
+            description={selectedDetail?.message || 'Detailed readings, methodology, and audit trail.'}
+            action={<button type="button" className="btn-ghost" onClick={() => setSelectedId(null)}>Close</button>}
+          />
+
+          {selectedDetail ? (
+            <div className="stack">
+              <div className="card" style={{ padding: 14, background: 'var(--bg-surface)' }}>
+                <div className="inline inline--wrap">
+                  <StatusBadge tone={severityTone(selectedDetail.severity)}>{selectedDetail.severity}</StatusBadge>
+                  <StatusBadge tone="warning">{selectedDetail.status}</StatusBadge>
+                  <StatusBadge tone="ai">{selectedDetail.anomaly_type}</StatusBadge>
+                </div>
+                <div className="text-secondary" style={{ marginTop: 10, fontSize: '0.82rem' }}>{explainMethodology(selectedDetail)}</div>
+              </div>
+
+              <div className="card" style={{ padding: 14 }}>
+                <div className="nav-font" style={{ marginBottom: 12, fontSize: '0.92rem' }}>Timeline of readings</div>
+                {(selectedDetail.sparkline || []).length ? (
+                  <ResponsiveContainer width="100%" height={180}>
+                    <LineChart data={selectedDetail.sparkline}>
+                      <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" />
+                      <XAxis dataKey="timestamp" hide />
+                      <YAxis tick={{ fill: 'var(--text-secondary)', fontSize: 11 }} />
+                      <Tooltip content={<DetailTooltip />} />
+                      <Line type="monotone" dataKey="value_kw" name="Observed" stroke="var(--accent-red)" strokeWidth={2.2} dot={false} />
+                      <Line type="monotone" dataKey="expected_kw" name="Expected" stroke="var(--accent-blue)" strokeWidth={1.8} dot={false} strokeDasharray="4 4" />
+                    </LineChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <EmptyState title="No sparkline data yet" description="Recent zone readings will appear here once more live samples have been persisted." />
+                )}
+              </div>
+
+              <div className="card" style={{ padding: 14 }}>
+                <div className="nav-font" style={{ marginBottom: 12, fontSize: '0.92rem' }}>Audit trail</div>
+                <div className="stack stack--sm text-secondary">
+                  <div>Created: {new Date(selectedDetail.timestamp).toLocaleString()}</div>
+                  <div>Acknowledged by: {selectedDetail.acknowledgedBy || '—'} {selectedDetail.acknowledgedAt ? `at ${new Date(selectedDetail.acknowledgedAt).toLocaleString()}` : ''}</div>
+                  <div>Resolved by: {selectedDetail.resolvedBy || '—'} {selectedDetail.resolvedAt ? `at ${new Date(selectedDetail.resolvedAt).toLocaleString()}` : ''}</div>
+                  <div>Resolution note: {selectedDetail.resolutionNote || '—'}</div>
+                </div>
+              </div>
+
+              <div className="card" style={{ padding: 14 }}>
+                <div className="nav-font" style={{ marginBottom: 12, fontSize: '0.92rem' }}>Investigation notes</div>
+                {(selectedDetail.investigationNotes || []).length ? (
+                  <div className="stack stack--sm">
+                    {selectedDetail.investigationNotes.map((note, index) => (
+                      <div key={`${note.at}-${index}`} className="card" style={{ padding: 12, background: 'var(--bg-surface)' }}>
+                        <div className="text-secondary" style={{ fontSize: '0.78rem' }}>{note.by} • {new Date(note.at).toLocaleString()}</div>
+                        <div style={{ marginTop: 6 }}>{note.note}</div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <EmptyState title="No investigation notes yet" description="Operator notes recorded through the Investigate action will appear here." />
+                )}
+              </div>
+
+              <div className="card" style={{ padding: 14 }}>
+                <div className="nav-font" style={{ marginBottom: 12, fontSize: '0.92rem' }}>Related anomalies in this zone</div>
+                {(selectedDetail.relatedAnomalies || []).length ? (
+                  <div className="stack stack--sm">
+                    {selectedDetail.relatedAnomalies.map((item) => (
+                      <button
+                        key={item._id}
+                        type="button"
+                        className="card"
+                        style={{ padding: 12, background: 'var(--bg-surface)', textAlign: 'left' }}
+                        onClick={() => setSelectedId(item._id)}
+                      >
+                        <div className="split">
+                          <span>{item.anomaly_type}</span>
+                          <StatusBadge tone={severityTone(item.severity)}>{item.severity}</StatusBadge>
+                        </div>
+                        <div className="text-secondary" style={{ marginTop: 6, fontSize: '0.78rem' }}>{new Date(item.timestamp).toLocaleString()}</div>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <EmptyState title="No related anomalies found" description="The last seven days of this zone are currently clear beyond the selected event." />
+                )}
+              </div>
+            </div>
+          ) : (
+            <EmptyState title="Loading anomaly detail" description="Pulling sparkline history, audit trail, and related anomalies from the backend." />
+          )}
+        </aside>
+      ) : null}
+
+      <OverrideModal
+        zone={overrideZone}
+        form={overrideForm}
+        onChange={(key, value) => setOverrideForm((current) => ({ ...current, [key]: value }))}
+        onClose={() => setOverrideZone(null)}
+        onSubmit={submitOverride}
+        submitting={overrideSubmitting}
+      />
     </div>
   );
 }

@@ -16,6 +16,18 @@ const FEEDBACK_COOLDOWN_MS = Number.isFinite(cooldownEnv) ? Math.max(0, cooldown
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const recentAdjustments = new Map();
 
+const loadComfortSettings = async () => {
+  const globalRule = await FeedbackRule.findOne({ scope: 'global' }).sort({ createdAt: -1 }).lean();
+  const voteThreshold = Number(globalRule?.voteThreshold) || FEEDBACK_THRESHOLD;
+  const cooldownMinutes = Number(globalRule?.cooldownMinutes) || Math.round(FEEDBACK_COOLDOWN_MS / 60_000);
+
+  return {
+    voteThreshold: Math.max(1, voteThreshold),
+    cooldownMs: Math.max(0, cooldownMinutes * 60_000),
+    cooldownMinutes,
+  };
+};
+
 const getDominant = (tooHot, justRight, tooCold) => {
   const values = [
     { key: 'too_hot', value: tooHot },
@@ -246,7 +258,14 @@ export const overrideFeedbackRule = async (req, res) => {
 export const getFeedbackRules = async (req, res) => {
   if (!getDBStatus()) {
     console.warn('[FEEDBACK] Rules requested but DB offline; returning empty rules');
-    return res.json({ rules: [], generatedAt: new Date().toISOString() });
+    return res.json({
+      rules: [],
+      global: {
+        voteThreshold: FEEDBACK_THRESHOLD,
+        cooldownMinutes: Math.round(FEEDBACK_COOLDOWN_MS / 60_000),
+      },
+      generatedAt: new Date().toISOString(),
+    });
   }
 
   try {
@@ -256,7 +275,12 @@ export const getFeedbackRules = async (req, res) => {
       .lean();
 
     const latestByZone = new Map();
+    let globalRule = null;
     for (const doc of docs) {
+      if (doc.scope === 'global') {
+        globalRule = globalRule || doc;
+        continue;
+      }
       const zone = doc.zoneId;
       if (!zone) continue;
       const key = String(zone._id);
@@ -277,11 +301,209 @@ export const getFeedbackRules = async (req, res) => {
 
     return res.json({
       rules,
+      global: {
+        voteThreshold: Number(globalRule?.voteThreshold) || FEEDBACK_THRESHOLD,
+        cooldownMinutes: Number(globalRule?.cooldownMinutes) || Math.round(FEEDBACK_COOLDOWN_MS / 60_000),
+      },
       generatedAt: new Date().toISOString(),
     });
   } catch (e) {
     console.error('[FEEDBACK] Rules error', { error: e?.message || e });
     return res.status(500).json({ error: e.message });
+  }
+};
+
+export const saveFeedbackRules = async (req, res) => {
+  if (!getDBStatus()) return res.status(503).json({ error: 'DB offline' });
+
+  try {
+    const voteThreshold = Number(req.body?.voteThreshold);
+    const cooldownMinutes = Number(req.body?.cooldownMinutes);
+    const zoneMinimums = req.body?.zoneMinimums || req.body?.minimumSetpoints || req.body?.rules || [];
+
+    if (Number.isFinite(voteThreshold) || Number.isFinite(cooldownMinutes)) {
+      await FeedbackRule.create({
+        scope: 'global',
+        voteThreshold: Number.isFinite(voteThreshold) ? voteThreshold : FEEDBACK_THRESHOLD,
+        cooldownMinutes: Number.isFinite(cooldownMinutes) ? cooldownMinutes : Math.round(FEEDBACK_COOLDOWN_MS / 60_000),
+      });
+    }
+
+    if (Array.isArray(zoneMinimums)) {
+      for (const item of zoneMinimums) {
+        if (!item?.zoneId || !Number.isFinite(Number(item.minSetpointC))) continue;
+        await FeedbackRule.create({
+          scope: 'zone',
+          zoneId: item.zoneId,
+          minSetpointC: Number(item.minSetpointC),
+          reason: item.reason || 'Other',
+          rule: item.rule || `Never cool below ${Number(item.minSetpointC)}C`,
+        });
+      }
+    }
+
+    return getFeedbackRules(req, res);
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+};
+
+export const resetFeedbackRules = async (_req, res) => {
+  if (!getDBStatus()) return res.status(503).json({ error: 'DB offline' });
+
+  try {
+    await FeedbackRule.deleteMany({});
+    return res.json({ message: 'Feedback rules reset to default' });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+};
+
+export const getComfortTimeline = async (_req, res) => {
+  if (!getDBStatus()) {
+    return res.json({ generatedAt: new Date().toISOString(), timeline: [], perZone: [] });
+  }
+
+  try {
+    const zones = await Zone.find().sort({ zone_id: 1 }).lean();
+    const start = new Date();
+    start.setMinutes(0, 0, 0);
+    start.setHours(start.getHours() - 23);
+
+    const rows = await Feedback.aggregate([
+      { $match: { timestamp: { $gte: start } } },
+      {
+        $group: {
+          _id: {
+            zoneId: '$zoneId',
+            hour: {
+              $dateToString: {
+                format: '%Y-%m-%dT%H:00:00.000Z',
+                date: '$timestamp',
+              },
+            },
+            feedback: '$feedback',
+          },
+          count: { $sum: 1 },
+        },
+      },
+    ]);
+
+    const zoneLookup = new Map(zones.map((zone) => [String(zone._id), zone]));
+    const hours = Array.from({ length: 24 }, (_, index) => {
+      const date = new Date(start.getTime() + index * 3600_000);
+      return {
+        key: date.toISOString().slice(0, 13) + ':00:00.000Z',
+        timestamp: date.toISOString(),
+        label: date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      };
+    });
+
+    const bucketMap = new Map();
+    const perZoneMap = new Map();
+
+    for (const hour of hours) {
+      bucketMap.set(hour.key, { timestamp: hour.timestamp, label: hour.label });
+    }
+
+    for (const zone of zones) {
+      perZoneMap.set(zone.zone_id, {
+        zoneId: String(zone._id),
+        zoneKey: zone.zone_id,
+        zoneName: zone.name,
+        series: hours.map((hour) => ({
+          timestamp: hour.timestamp,
+          label: hour.label,
+          too_hot: 0,
+          just_right: 0,
+          too_cold: 0,
+          totalVotes: 0,
+        })),
+      });
+    }
+
+    for (const row of rows) {
+      const zone = zoneLookup.get(String(row._id.zoneId));
+      if (!zone) continue;
+      const feedback = row._id.feedback;
+      const bucket = bucketMap.get(row._id.hour);
+      if (!bucket) continue;
+      bucket[zone.zone_id] = (bucket[zone.zone_id] || 0) + row.count;
+      bucket.totalVotes = (bucket.totalVotes || 0) + row.count;
+
+      const zoneSeries = perZoneMap.get(zone.zone_id);
+      const target = zoneSeries?.series?.find((item) => item.timestamp.slice(0, 13) === row._id.hour.slice(0, 13));
+      if (!target) continue;
+      target[feedback] = row.count;
+      target.totalVotes += row.count;
+    }
+
+    return res.json({
+      generatedAt: new Date().toISOString(),
+      timeline: hours.map((hour) => bucketMap.get(hour.key)),
+      perZone: Array.from(perZoneMap.values()),
+    });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+};
+
+export const getComfortAdjustmentLog = async (req, res) => {
+  if (!getDBStatus()) return res.status(503).json({ error: 'DB offline' });
+
+  try {
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+    const records = await AdaptationLog.find({ type: 'comfort_adjustment' }).sort({ timestamp: -1 }).limit(limit).lean();
+    return res.json({
+      total: records.length,
+      adjustments: records.map((record) => ({
+        id: record._id,
+        zone: record.zone_id,
+        zoneName: record.zone_name,
+        time: record.timestamp,
+        trigger: record.payload?.trigger || record.message,
+        old_setpoint: record.payload?.old_setpoint,
+        new_setpoint: record.payload?.new_setpoint,
+        votes: record.payload?.votes,
+        adjustedBy: record.payload?.adjustedBy || 'auto',
+      })),
+    });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+};
+
+export const revertComfortAdjustment = async (req, res) => {
+  if (!getDBStatus()) return res.status(503).json({ error: 'DB offline' });
+
+  try {
+    const adjustment = await AdaptationLog.findById(req.params.adjustmentId);
+    if (!adjustment) return res.status(404).json({ error: 'Adjustment not found' });
+
+    const zoneKey = adjustment.zone_id || adjustment.payload?.zoneKey;
+    const oldSetpoint = Number(adjustment.payload?.old_setpoint);
+    if (!zoneKey || !Number.isFinite(oldSetpoint)) {
+      return res.status(400).json({ error: 'Adjustment cannot be reverted' });
+    }
+
+    const patched = await patchLatestScheduleSetpoint(zoneKey, oldSetpoint);
+    await AdaptationLog.create({
+      building_id: 'HQ-TOWER-01',
+      type: 'comfort_revert',
+      zone_id: zoneKey,
+      zone_name: adjustment.zone_name,
+      message: `Reverted comfort adjustment to ${oldSetpoint}°C`,
+      payload: {
+        revertedFrom: String(adjustment._id),
+        old_setpoint: oldSetpoint,
+        revertedBy: req.user?.username || req.user?.email || 'admin',
+      },
+      timestamp: new Date(),
+    });
+
+    return res.json({ message: 'Adjustment reverted', patched, zone: zoneKey, old_setpoint: oldSetpoint });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
   }
 };
 
@@ -291,11 +513,12 @@ export const runComfortAdjustmentCycle = async (emitEvent) => {
     return;
   }
 
+  const settings = await loadComfortSettings();
   const cycleStartedAt = Date.now();
   console.log('[CRON-FEEDBACK] Cycle start', {
     at: new Date().toISOString(),
-    threshold: FEEDBACK_THRESHOLD,
-    cooldown_ms: FEEDBACK_COOLDOWN_MS,
+    threshold: settings.voteThreshold,
+    cooldown_ms: settings.cooldownMs,
   });
 
   try {
@@ -325,12 +548,12 @@ export const runComfortAdjustmentCycle = async (emitEvent) => {
       const hotVotes = Number(row.too_hot || 0);
       const coldVotes = Number(row.too_cold || 0);
 
-      if (hotVotes < FEEDBACK_THRESHOLD && coldVotes < FEEDBACK_THRESHOLD) {
+      if (hotVotes < settings.voteThreshold && coldVotes < settings.voteThreshold) {
         continue;
       }
 
       const last = recentAdjustments.get(row.zoneId);
-      if (last && (Date.now() - last.createdAt) < FEEDBACK_COOLDOWN_MS) {
+      if (last && (Date.now() - last.createdAt) < settings.cooldownMs) {
         console.log('[CRON-FEEDBACK] Cooldown skip', {
           zoneKey: row.zoneKey,
           zoneName: row.zoneName,
@@ -344,7 +567,7 @@ export const runComfortAdjustmentCycle = async (emitEvent) => {
       let adjustment = null;
       let votes = 0;
 
-      if (hotVotes >= FEEDBACK_THRESHOLD && coldVotes >= FEEDBACK_THRESHOLD) {
+      if (hotVotes >= settings.voteThreshold && coldVotes >= settings.voteThreshold) {
         if (hotVotes === coldVotes) {
           console.log('[CRON-FEEDBACK] Tie skip', { zoneKey: row.zoneKey, hotVotes, coldVotes });
           continue;
@@ -356,7 +579,7 @@ export const runComfortAdjustmentCycle = async (emitEvent) => {
           adjustment = 'increase_temp';
           votes = coldVotes;
         }
-      } else if (hotVotes >= FEEDBACK_THRESHOLD) {
+      } else if (hotVotes >= settings.voteThreshold) {
         adjustment = 'decrease_temp';
         votes = hotVotes;
       } else {
@@ -425,10 +648,14 @@ export const runComfortAdjustmentCycle = async (emitEvent) => {
           zoneKey: row.zoneKey,
           zoneName: row.zoneName,
           action: aiResult?.action || adjustment,
+          zone: row.zoneKey,
+          old_setpoint: currentSetpoint,
           new_setpoint: Number.isFinite(newSetpoint) ? newSetpoint : null,
           votes,
           reason,
+          trigger: reason,
           adjustment,
+          timestamp: new Date().toISOString(),
           triggeredAt: new Date().toISOString(),
           schedulePatched: patched,
         };
